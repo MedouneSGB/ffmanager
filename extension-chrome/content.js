@@ -424,11 +424,16 @@ function canonicalYoutubePageUrl() {
   return location.origin + location.pathname;
 }
 
+let lastNotifiedYoutubeUrl = "";
+
 function notifyYoutubePage() {
   if (!isYoutubeWatchPage()) return;
+  const url = canonicalYoutubePageUrl();
+  if (url === lastNotifiedYoutubeUrl) return;
+  lastNotifiedYoutubeUrl = url;
   chrome.runtime.sendMessage({
     action: "addYoutubePage",
-    url: canonicalYoutubePageUrl(),
+    url: url,
     title: (document.title || "").replace(/\s+- YouTube\s*$/i, "").trim()
   }).catch(() => {});
 }
@@ -510,7 +515,6 @@ function scanForVideos() {
     return;
   }
   injectStyles();
-  notifyYoutubePage();
   scanForDataSources();
   scanForJsonLd();
   scanForMetaTags();
@@ -577,13 +581,17 @@ chrome.runtime.onMessage.addListener((message) => {
 // Periodic scan & DOM Observer
 setInterval(scanForVideos, 1500);
 
-window.addEventListener("yt-navigate-finish", notifyYoutubePage);
+window.addEventListener("yt-navigate-finish", () => {
+  lastNotifiedYoutubeUrl = "";
+  notifyYoutubePage();
+});
 
 const observer = new MutationObserver(scanForVideos);
 observer.observe(document.body, { childList: true, subtree: true });
 
 // Initial scan
 scanForVideos();
+notifyYoutubePage();
 
 // Afficher le panel de téléchargement de type IDM directement sur la page web
 function showWebDownloadPanel(url, title) {

@@ -125,6 +125,9 @@ document.addEventListener("DOMContentLoaded", () => {
   // Écouter les mises à jour de flux en temps réel
   chrome.runtime.onMessage.addListener((message) => {
     if (message.action === "streamsDetected") {
+      if (document.getElementById("downloadPanel").style.display === "block") {
+        return;
+      }
       chrome.runtime.sendMessage({ action: "getStreams" }, (response) => {
         const streams = response ? response.streams : [];
         renderStreams(streams);

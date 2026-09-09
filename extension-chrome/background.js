@@ -137,8 +137,16 @@ function isDirectMediaUrl(url) {
 function addYoutubeWatchStream(tabId, pageUrl, title) {
   if (!isYoutubeWatchUrl(pageUrl)) return;
   const canonical = canonicalizeYoutubeUrl(pageUrl);
+  const niceTitle = youtubeTitle(title);
   if (!detectedStreams[tabId]) {
     detectedStreams[tabId] = [];
+  }
+  const already = detectedStreams[tabId].find((s) => s.url === canonical);
+  if (already) {
+    if (niceTitle && niceTitle !== "Vidéo YouTube") {
+      already.title = niceTitle;
+    }
+    return;
   }
   detectedStreams[tabId] = detectedStreams[tabId].filter((s) => {
     try {
@@ -150,7 +158,7 @@ function addYoutubeWatchStream(tabId, pageUrl, title) {
   detectedStreams[tabId].unshift({
     url: canonical,
     quality: "YouTube",
-    title: youtubeTitle(title)
+    title: niceTitle
   });
   chrome.action.setBadgeText({
     tabId: tabId,
