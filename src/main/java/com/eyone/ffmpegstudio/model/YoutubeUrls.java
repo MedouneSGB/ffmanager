@@ -66,8 +66,9 @@ public final class YoutubeUrls {
         if (title == null) {
             return "youtube";
         }
-        String cleaned = title.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+        String cleaned = title.replaceAll("[\\\\/:*?\"<>|+()]", "_").trim();
         cleaned = cleaned.replaceAll("\\s+", " ");
+        cleaned = cleaned.replace("_-_", " - ").replaceAll("_+", "_");
         if (cleaned.isEmpty()) {
             return "youtube";
         }

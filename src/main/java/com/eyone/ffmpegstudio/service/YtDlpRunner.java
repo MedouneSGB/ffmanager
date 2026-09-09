@@ -108,19 +108,26 @@ public class YtDlpRunner {
         }
 
         int code = process.waitFor();
-        if (code == 0) {
-            try {
-                finalizeOutput(job.getOutput(), job.getPreset(), progressCallback);
+        try {
+            File out = job.getOutput();
+            if (code == 0 || hasMergeParts(out)) {
+                finalizeOutput(out, job.getPreset(), progressCallback);
+            }
+            if (out != null && out.isFile() && out.length() > 0) {
                 progressCallback.accept(1.0, "100%");
-            } catch (IOException mergeEx) {
-                System.err.println("[yt-dlp] Fusion finale impossible : " + mergeEx.getMessage());
+                return 0;
+            }
+        } catch (IOException mergeEx) {
+            System.err.println("[yt-dlp] Fusion finale impossible : " + mergeEx.getMessage());
+            if (code == 0) {
                 progressCallback.accept(0.0, shorten(mergeEx.getMessage(), 180));
                 return 1;
             }
-        } else if (lastError != null) {
+        }
+        if (lastError != null) {
             progressCallback.accept(0.0, shorten(lastError, 180));
         }
-        return code;
+        return code == 0 ? 1 : code;
     }
 
     /**
@@ -198,6 +205,9 @@ public class YtDlpRunner {
         cmd.add("--no-mtime");
         cmd.add("--encoding");
         cmd.add("utf-8");
+        if (isWindows()) {
+            cmd.add("--windows-filenames");
+        }
         cmd.add("-N");
         cmd.add("4");
 
@@ -219,6 +229,9 @@ public class YtDlpRunner {
             cmd.add("mp4");
             cmd.add("--remux-video");
             cmd.add("mp4");
+            // Opus (webm) copié dans un MP4 échoue sur beaucoup de builds FFmpeg Windows.
+            cmd.add("--postprocessor-args");
+            cmd.add("Merger:-c:v copy -c:a aac -b:a 192k");
             cmd.add("-f");
             cmd.add(formatSelector(resolution));
         }
@@ -409,12 +422,41 @@ public class YtDlpRunner {
         deleteQuietly(parts);
     }
 
+    private static boolean hasMergeParts(File output) {
+        if (output == null) {
+            return false;
+        }
+        File parent = output.getParentFile();
+        if (parent == null || !parent.isDirectory()) {
+            return false;
+        }
+        String stem = stripExtension(output.getName());
+        File[] parts = parent.listFiles((dir, name) -> name.startsWith(stem + ".f"));
+        return parts != null && parts.length > 0;
+    }
+
     private void mergeWithFfmpeg(File video, File audio, File output)
             throws IOException, InterruptedException {
         String ffmpegBin = resolveFfmpegBinary();
         if (ffmpegBin == null) {
             throw new IOException("FFmpeg est requis pour fusionner la vidéo et l'audio YouTube.");
         }
+        if (runFfmpegMerge(ffmpegBin, video, audio, output, true) == 0
+                && output.isFile() && output.length() > 0) {
+            return;
+        }
+        System.err.println("[yt-dlp] Remux copy impossible, réencodage audio AAC…");
+        if (output.exists()) {
+            output.delete();
+        }
+        int code = runFfmpegMerge(ffmpegBin, video, audio, output, false);
+        if (code != 0 || !output.isFile() || output.length() == 0) {
+            throw new IOException("La fusion FFmpeg a échoué (code " + code + ")");
+        }
+    }
+
+    private static int runFfmpegMerge(String ffmpegBin, File video, File audio, File output, boolean copyAudio)
+            throws IOException, InterruptedException {
         List<String> cmd = new ArrayList<>();
         cmd.add(ffmpegBin);
         cmd.add("-y");
@@ -422,23 +464,37 @@ public class YtDlpRunner {
         cmd.add(video.getAbsolutePath());
         cmd.add("-i");
         cmd.add(audio.getAbsolutePath());
-        cmd.add("-c");
-        cmd.add("copy");
         cmd.add("-map");
         cmd.add("0:v:0");
         cmd.add("-map");
         cmd.add("1:a:0");
+        cmd.add("-c:v");
+        cmd.add("copy");
+        if (copyAudio) {
+            cmd.add("-c:a");
+            cmd.add("copy");
+        } else {
+            cmd.add("-c:a");
+            cmd.add("aac");
+            cmd.add("-b:a");
+            cmd.add("192k");
+        }
         cmd.add("-shortest");
+        cmd.add("-movflags");
+        cmd.add("+faststart");
         cmd.add(output.getAbsolutePath());
         ProcessBuilder pb = new ProcessBuilder(cmd);
         pb.redirectErrorStream(true);
         Process p = pb.start();
         p.getOutputStream().close();
-        drainQuietly(p.getInputStream());
-        int code = p.waitFor();
-        if (code != 0 || !output.isFile() || output.length() == 0) {
-            throw new IOException("La fusion FFmpeg a échoué (code " + code + ")");
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                System.err.println("[ffmpeg-merge] " + line);
+            }
         }
+        return p.waitFor();
     }
 
     private static void deleteQuietly(File[] files) {
@@ -460,9 +516,9 @@ public class YtDlpRunner {
     static String formatSelector(String resolution) {
         int height = heightOf(resolution);
         if (height <= 0) {
-            return "bv*+ba/b";
+            return "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b";
         }
-        return "bv*[height<=" + height + "]+ba/b[height<=" + height + "]/bv*+ba/b";
+        return "bv*[height<=" + height + "][ext=mp4]+ba[ext=m4a]/bv*[height<=" + height + "]+ba/b[height<=" + height + "]/bv*+ba/b";
     }
 
     private static int heightOf(String resolution) {
