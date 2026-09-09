@@ -18,15 +18,7 @@ public final class YoutubeUrls {
     private YoutubeUrls() {}
 
     public static boolean isYoutubeUrl(String url) {
-        String host = hostOf(url);
-        if (host == null) {
-            return false;
-        }
-        return host.equals("youtube.com")
-                || host.equals("m.youtube.com")
-                || host.equals("music.youtube.com")
-                || host.equals("youtube-nocookie.com")
-                || host.equals("youtu.be");
+        return videoId(url) != null;
     }
 
     /**
@@ -83,21 +75,6 @@ public final class YoutubeUrls {
             cleaned = cleaned.substring(0, 80).trim();
         }
         return cleaned;
-    }
-
-    private static String hostOf(String url) {
-        if (url == null || url.isBlank()) {
-            return null;
-        }
-        try {
-            String trimmed = url.trim();
-            if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
-                return null;
-            }
-            return normalizeHost(URI.create(trimmed).getHost());
-        } catch (Exception e) {
-            return null;
-        }
     }
 
     private static String normalizeHost(String host) {

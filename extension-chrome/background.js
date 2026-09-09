@@ -43,6 +43,130 @@ function getDeduplicationKey(url) {
   return url;
 }
 
+function youtubeHostname(hostname) {
+  if (!hostname) return "";
+  return hostname.replace(/^www\./, "").replace(/^m\./, "").toLowerCase();
+}
+
+function isYoutubeWatchUrl(url) {
+  try {
+    const u = new URL(url);
+    const host = youtubeHostname(u.hostname);
+    if (host === "youtu.be") {
+      return u.pathname.length > 1;
+    }
+    if (host === "youtube.com" || host === "music.youtube.com" || host === "youtube-nocookie.com") {
+      return u.pathname.startsWith("/watch")
+          || u.pathname.startsWith("/shorts/")
+          || u.pathname.startsWith("/live/")
+          || u.pathname.startsWith("/embed/")
+          || u.searchParams.has("v");
+    }
+  } catch (e) {
+    // ignore
+  }
+  return false;
+}
+
+function canonicalizeYoutubeUrl(url) {
+  try {
+    const u = new URL(url);
+    const host = youtubeHostname(u.hostname);
+    if (host === "youtu.be") {
+      const id = u.pathname.replace(/^\//, "").split("/")[0];
+      return id ? "https://youtu.be/" + id : url.split("?")[0];
+    }
+    if (u.pathname.startsWith("/shorts/")) {
+      const id = u.pathname.split("/")[2];
+      return id ? "https://www.youtube.com/shorts/" + id : url.split("?")[0];
+    }
+    const v = u.searchParams.get("v");
+    if (v) {
+      return "https://www.youtube.com/watch?v=" + v;
+    }
+    if (u.pathname.startsWith("/live/") || u.pathname.startsWith("/embed/")) {
+      return "https://www.youtube.com" + u.pathname.split("?")[0];
+    }
+  } catch (e) {
+    // ignore
+  }
+  return url.split("?")[0].split("#")[0];
+}
+
+function youtubeTitle(title) {
+  if (!title) return "Vidéo YouTube";
+  return title.replace(/\s+- YouTube\s*$/i, "").trim() || "Vidéo YouTube";
+}
+
+function isYoutubeAssetHost(hostname) {
+  const host = youtubeHostname(hostname);
+  return host === "youtube.com"
+      || host === "youtu.be"
+      || host === "music.youtube.com"
+      || host === "youtube-nocookie.com"
+      || host.endsWith(".googlevideo.com")
+      || host.endsWith("ytimg.com");
+}
+
+function isNoiseUrl(url) {
+  const lower = (url || "").toLowerCase();
+  if (lower.includes("webmanifest") || lower.includes("manifest.json")) return true;
+  try {
+    return isYoutubeAssetHost(new URL(url).hostname);
+  } catch (e) {
+    return false;
+  }
+}
+
+function isDirectMediaUrl(url) {
+  if (!url || isNoiseUrl(url)) return false;
+  if (isLinkedInVideoUrl(url)) return true;
+  try {
+    const path = new URL(url).pathname.toLowerCase();
+    if (path.endsWith(".webmanifest")) return false;
+    return path.endsWith(".m3u8") || path.includes(".m3u8")
+        || path.endsWith(".mp4") || path.includes(".mp4/")
+        || path.endsWith(".mpd") || path.includes(".mpd")
+        || path.endsWith(".webm") || path.includes(".webm/");
+  } catch (e) {
+    return url.includes(".m3u8") || url.includes(".mp4") || url.includes(".mpd")
+        || (url.includes(".webm") && !url.includes("webmanifest"));
+  }
+}
+
+function addYoutubeWatchStream(tabId, pageUrl, title) {
+  if (!isYoutubeWatchUrl(pageUrl)) return;
+  const canonical = canonicalizeYoutubeUrl(pageUrl);
+  if (!detectedStreams[tabId]) {
+    detectedStreams[tabId] = [];
+  }
+  detectedStreams[tabId] = detectedStreams[tabId].filter((s) => {
+    try {
+      return !isYoutubeAssetHost(new URL(s.url).hostname) && !isYoutubeWatchUrl(s.url);
+    } catch (e) {
+      return true;
+    }
+  });
+  detectedStreams[tabId].unshift({
+    url: canonical,
+    quality: "YouTube",
+    title: youtubeTitle(title)
+  });
+  chrome.action.setBadgeText({
+    tabId: tabId,
+    text: detectedStreams[tabId].length.toString()
+  });
+  chrome.action.setBadgeBackgroundColor({
+    tabId: tabId,
+    color: "#7c4dff"
+  });
+  chrome.tabs.sendMessage(tabId, {
+    action: "streamsDetected",
+    streams: detectedStreams[tabId]
+  }).catch(() => {});
+  notifyPopupOfStreams(tabId);
+}
+
 function guessResolutionFromUrl(url) {
   const cleanUrl = getCleanUrl(url);
   
@@ -244,20 +368,20 @@ chrome.webRequest.onBeforeRequest.addListener(
     if (url.includes(".m4s") || url.includes("seg_") || url.includes("-init.mp4") || url.includes("init.mp4")) {
       return;
     }
-    // Filtrage des flux vidéo ou fichiers multimédias (.m3u8, .mp4, .mpd, .webm, ou vidéo LinkedIn)
-    const isLinkedIn = isLinkedInVideoUrl(url);
-    if (url.includes(".m3u8") || url.includes(".mp4") || url.includes(".mpd") || url.includes(".webm") || isLinkedIn) {
-      const tabId = details.tabId;
-      if (tabId < 0) return;
-      
-      // Si c'est du HLS, lancer l'analyse en arrière-plan
-      const isHls = url.includes(".m3u8") || (isLinkedIn && getLinkedInVideoQuality(url).startsWith("Flux HLS"));
-      if (isHls && !hlsMappings[getCleanUrl(url)]) {
-        checkAndParseMasterPlaylist(url, tabId);
-      }
-      
-      addStream(tabId, url);
+    // YouTube : pas de capture googlevideo / webmanifest — on envoie l'URL de la page (yt-dlp).
+    if (!isDirectMediaUrl(url)) {
+      return;
     }
+    const tabId = details.tabId;
+    if (tabId < 0) return;
+
+    const isLinkedIn = isLinkedInVideoUrl(url);
+    const isHls = url.includes(".m3u8") || (isLinkedIn && getLinkedInVideoQuality(url).startsWith("Flux HLS"));
+    if (isHls && !hlsMappings[getCleanUrl(url)]) {
+      checkAndParseMasterPlaylist(url, tabId);
+    }
+
+    addStream(tabId, url);
   },
   { urls: ["<all_urls>"] }
 );
@@ -268,6 +392,10 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     delete detectedStreams[tabId];
     chrome.action.setBadgeText({ tabId, text: "" });
     notifyPopupOfStreams(tabId);
+  }
+  if (tab && tab.url && isYoutubeWatchUrl(tab.url)
+      && (changeInfo.status === "complete" || changeInfo.url)) {
+    addYoutubeWatchStream(tabId, tab.url, tab.title || "");
   }
 });
 
@@ -292,11 +420,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       });
       return true; // Garder la communication ouverte pour la réponse asynchrone
     }
+  } else if (message.action === "addYoutubePage") {
+    const tabId = (sender && sender.tab) ? sender.tab.id : null;
+    if (tabId !== null && message.url) {
+      addYoutubeWatchStream(tabId, message.url, message.title || "");
+    }
+    sendResponse({ status: "ok" });
+    return true;
   } else if (message.action === "addDetectedStreamFromDOM") {
     const tabId = (sender && sender.tab) ? sender.tab.id : null;
     if (tabId !== null) {
       const url = message.url;
-      if (url.includes(".m3u8") || url.includes(".mp4") || url.includes(".mpd") || url.includes(".webm") || isLinkedInVideoUrl(url)) {
+      if (isDirectMediaUrl(url)) {
         addStream(tabId, url);
       }
     }

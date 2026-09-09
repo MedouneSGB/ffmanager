@@ -399,6 +399,40 @@ function decodeHtmlEntities(str) {
   return temp.value;
 }
 
+function isYoutubeWatchPage() {
+  const host = (location.hostname || "").replace(/^www\./, "").replace(/^m\./, "");
+  if (host === "youtu.be") return location.pathname.length > 1;
+  if (host === "youtube.com" || host === "music.youtube.com" || host === "youtube-nocookie.com") {
+    return location.pathname.startsWith("/watch")
+        || location.pathname.startsWith("/shorts/")
+        || location.pathname.startsWith("/live/")
+        || location.pathname.startsWith("/embed/");
+  }
+  return false;
+}
+
+function canonicalYoutubePageUrl() {
+  if (location.pathname.startsWith("/shorts/")) {
+    const id = location.pathname.split("/")[2];
+    return id ? "https://www.youtube.com/shorts/" + id : location.href;
+  }
+  const v = new URLSearchParams(location.search).get("v");
+  if (v) return "https://www.youtube.com/watch?v=" + v;
+  if ((location.hostname || "").includes("youtu.be")) {
+    return "https://youtu.be" + location.pathname.split("?")[0];
+  }
+  return location.origin + location.pathname;
+}
+
+function notifyYoutubePage() {
+  if (!isYoutubeWatchPage()) return;
+  chrome.runtime.sendMessage({
+    action: "addYoutubePage",
+    url: canonicalYoutubePageUrl(),
+    title: (document.title || "").replace(/\s+- YouTube\s*$/i, "").trim()
+  }).catch(() => {});
+}
+
 function scanForDataSources() {
   const elements = document.querySelectorAll('[data-sources]');
   elements.forEach(el => {
@@ -476,6 +510,7 @@ function scanForVideos() {
     return;
   }
   injectStyles();
+  notifyYoutubePage();
   scanForDataSources();
   scanForJsonLd();
   scanForMetaTags();
@@ -541,6 +576,8 @@ chrome.runtime.onMessage.addListener((message) => {
 
 // Periodic scan & DOM Observer
 setInterval(scanForVideos, 1500);
+
+window.addEventListener("yt-navigate-finish", notifyYoutubePage);
 
 const observer = new MutationObserver(scanForVideos);
 observer.observe(document.body, { childList: true, subtree: true });

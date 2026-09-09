@@ -109,7 +109,14 @@ public class YtDlpRunner {
 
         int code = process.waitFor();
         if (code == 0) {
-            progressCallback.accept(1.0, "100%");
+            try {
+                finalizeOutput(job.getOutput(), job.getPreset(), progressCallback);
+                progressCallback.accept(1.0, "100%");
+            } catch (IOException mergeEx) {
+                System.err.println("[yt-dlp] Fusion finale impossible : " + mergeEx.getMessage());
+                progressCallback.accept(0.0, shorten(mergeEx.getMessage(), 180));
+                return 1;
+            }
         } else if (lastError != null) {
             progressCallback.accept(0.0, shorten(lastError, 180));
         }
@@ -194,9 +201,10 @@ public class YtDlpRunner {
         cmd.add("-N");
         cmd.add("4");
 
-        if (ffmpegPath != null && !ffmpegPath.isBlank()) {
+        String ffmpegBin = resolveFfmpegBinary();
+        if (ffmpegBin != null) {
             cmd.add("--ffmpeg-location");
-            cmd.add(ffmpegPath);
+            cmd.add(ffmpegBin);
         }
 
         boolean audioOnly = preset == Preset.EXTRACT_AUDIO_MP3;
@@ -215,8 +223,9 @@ public class YtDlpRunner {
             cmd.add(formatSelector(resolution));
         }
 
+        // %(ext)s : yt-dlp nomme les pistes intermédiaires puis fusionne vers stem.mp4.
         cmd.add("-o");
-        cmd.add(output.getAbsolutePath());
+        cmd.add(outputTemplate(output));
 
         if (extraArgs != null && !extraArgs.isBlank()) {
             for (String token : extraArgs.trim().split("\\s+")) {
@@ -279,6 +288,173 @@ public class YtDlpRunner {
         if (progressCallback != null) {
             progressCallback.accept(0.0, "yt-dlp prêt");
         }
+    }
+
+    /**
+     * yt-dlp --ffmpeg-location n'accepte pas un nom nu du PATH ("ffmpeg") :
+     * il cherche un fichier relatif et abandonne la fusion. On passe un chemin
+     * absolu, ou rien pour laisser yt-dlp interroger le PATH.
+     */
+    String resolveFfmpegBinary() {
+        if (ffmpegPath != null && !ffmpegPath.isBlank()) {
+            File direct = new File(ffmpegPath);
+            if (direct.isFile()) {
+                return direct.getAbsolutePath();
+            }
+            String resolved = findOnPath(ffmpegPath);
+            if (resolved != null) {
+                return resolved;
+            }
+            if (!ffmpegPath.contains("/") && !ffmpegPath.contains("\\")) {
+                String withExe = ffmpegPath.toLowerCase(Locale.ROOT).endsWith(".exe")
+                        ? ffmpegPath : ffmpegPath + ".exe";
+                resolved = findOnPath(withExe);
+                if (resolved != null) {
+                    return resolved;
+                }
+            }
+        }
+        String fallback = findOnPath(isWindows() ? "ffmpeg.exe" : "ffmpeg");
+        if (fallback == null && isWindows()) {
+            fallback = findOnPath("ffmpeg");
+        }
+        if (fallback == null) {
+            System.err.println("[yt-dlp] FFmpeg introuvable pour la fusion (" + ffmpegPath + ")");
+        }
+        return fallback;
+    }
+
+    private static String findOnPath(String name) {
+        if (name == null || name.isBlank()) {
+            return null;
+        }
+        File asFile = new File(name);
+        if (asFile.isFile()) {
+            return asFile.getAbsolutePath();
+        }
+        String pathEnv = System.getenv("PATH");
+        if (pathEnv == null) {
+            return null;
+        }
+        for (String dir : pathEnv.split(Pattern.quote(File.pathSeparator))) {
+            if (dir.isBlank()) {
+                continue;
+            }
+            File cand = new File(dir, name);
+            if (cand.isFile()) {
+                return cand.getAbsolutePath();
+            }
+            if (isWindows() && !name.toLowerCase(Locale.ROOT).endsWith(".exe")) {
+                File exe = new File(dir, name + ".exe");
+                if (exe.isFile()) {
+                    return exe.getAbsolutePath();
+                }
+            }
+        }
+        return null;
+    }
+
+    static String outputTemplate(File output) {
+        String abs = output.getAbsolutePath();
+        int dot = abs.lastIndexOf('.');
+        int sep = Math.max(abs.lastIndexOf('/'), abs.lastIndexOf('\\'));
+        if (dot > sep) {
+            return abs.substring(0, dot) + ".%(ext)s";
+        }
+        return abs + ".%(ext)s";
+    }
+
+    /**
+     * Fusionne les pistes .fXXX laissées par yt-dlp si FFmpeg n'était pas
+     * visible pendant le téléchargement, puis supprime les intermédiaires.
+     */
+    void finalizeOutput(File output, Preset preset, BiConsumer<Double, String> progressCallback)
+            throws IOException, InterruptedException {
+        if (output == null) {
+            return;
+        }
+        File parent = output.getParentFile();
+        if (parent == null || !parent.isDirectory()) {
+            return;
+        }
+        String stem = stripExtension(output.getName());
+        File[] parts = parent.listFiles((dir, name) -> name.startsWith(stem + ".f"));
+
+        if (output.isFile() && output.length() > 0) {
+            deleteQuietly(parts);
+            return;
+        }
+
+        if (parts == null || parts.length == 0) {
+            String ext = preset == Preset.EXTRACT_AUDIO_MP3 ? ".mp3" : ".mp4";
+            File alt = new File(parent, stem + ext);
+            if (alt.isFile() && !alt.equals(output)) {
+                Files.move(alt.toPath(), output.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
+            return;
+        }
+
+        if (parts.length == 1) {
+            Files.move(parts[0].toPath(), output.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            return;
+        }
+
+        java.util.Arrays.sort(parts, java.util.Comparator.comparingLong(File::length).reversed());
+        File video = parts[0];
+        File audio = parts[1];
+        if (progressCallback != null) {
+            progressCallback.accept(0.97, "Fusion des pistes…");
+        }
+        mergeWithFfmpeg(video, audio, output);
+        deleteQuietly(parts);
+    }
+
+    private void mergeWithFfmpeg(File video, File audio, File output)
+            throws IOException, InterruptedException {
+        String ffmpegBin = resolveFfmpegBinary();
+        if (ffmpegBin == null) {
+            throw new IOException("FFmpeg est requis pour fusionner la vidéo et l'audio YouTube.");
+        }
+        List<String> cmd = new ArrayList<>();
+        cmd.add(ffmpegBin);
+        cmd.add("-y");
+        cmd.add("-i");
+        cmd.add(video.getAbsolutePath());
+        cmd.add("-i");
+        cmd.add(audio.getAbsolutePath());
+        cmd.add("-c");
+        cmd.add("copy");
+        cmd.add("-map");
+        cmd.add("0:v:0");
+        cmd.add("-map");
+        cmd.add("1:a:0");
+        cmd.add("-shortest");
+        cmd.add(output.getAbsolutePath());
+        ProcessBuilder pb = new ProcessBuilder(cmd);
+        pb.redirectErrorStream(true);
+        Process p = pb.start();
+        p.getOutputStream().close();
+        drainQuietly(p.getInputStream());
+        int code = p.waitFor();
+        if (code != 0 || !output.isFile() || output.length() == 0) {
+            throw new IOException("La fusion FFmpeg a échoué (code " + code + ")");
+        }
+    }
+
+    private static void deleteQuietly(File[] files) {
+        if (files == null) {
+            return;
+        }
+        for (File file : files) {
+            if (file != null && file.exists() && file.delete()) {
+                System.err.println("[yt-dlp] Intermédiaire supprimé : " + file.getName());
+            }
+        }
+    }
+
+    private static String stripExtension(String name) {
+        int dot = name.lastIndexOf('.');
+        return dot > 0 ? name.substring(0, dot) : name;
     }
 
     static String formatSelector(String resolution) {

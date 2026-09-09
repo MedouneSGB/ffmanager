@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "FFmpeg Studio Linker",
-  "version": "2.1",
-  "description": "Détecte les flux vidéo et les envoie en un clic à FFmpeg Studio.",
+  "version": "2.2",
+  "description": "Détecte les flux vidéo (HLS, MP4, YouTube) et les envoie en un clic à FFmpeg Studio.",
   "permissions": [
     "webRequest",
     "activeTab",
