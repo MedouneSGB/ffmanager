@@ -59,6 +59,10 @@ public class Job {
     public String getSource()       { return source; }
 
     public String getSourceName() {
+        if (YoutubeUrls.isYoutubeUrl(source)) {
+            String id = YoutubeUrls.videoId(source);
+            return id != null ? "YouTube " + id : "YouTube";
+        }
         if (source.startsWith("http://") || source.startsWith("https://")) {
             int lastSlash = source.lastIndexOf('/');
             if (lastSlash > 0 && lastSlash < source.length() - 1) {

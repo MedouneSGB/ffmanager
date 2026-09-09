@@ -14,7 +14,7 @@ import java.util.List;
  */
 public enum Preset {
 
-    DOWNLOAD_STREAM("Télécharger un flux réseau (M3U8/HLS/direct)",
+    DOWNLOAD_STREAM("Télécharger (YouTube / M3U8 / HLS / direct)",
             "-c", "copy", "-bsf:a", "aac_adtstoasc"),
 
     // -c copy : pas de reencodage, juste un remux. Quasi instantane, CPU nul.

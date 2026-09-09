@@ -73,6 +73,7 @@ Vous pouvez aussi soutenir gratuitement en mettant une ⭐ au dépôt et en part
 
 ### 🔍 2. Module d'Extraction Asynchrone (MediaHunter MVP)
 *   **Analyse automatique** : Saisissez l'URL d'une page Web contenant une vidéo (ex: plateforme de streaming, anime) et cliquez sur `🔍 Détecter`.
+*   **YouTube (y compris Shorts)** : collez un lien `youtube.com`, `youtu.be` ou `/shorts/…` — FFmpeg Studio s'appuie sur **yt-dlp** pour extraire la vidéo, fusionner image et son (FFmpeg) et enregistrer un MP4. Le premier lancement en mode dev télécharge yt-dlp automatiquement si besoin.
 *   Le moteur de recherche (`StreamDetector`) va automatiquement scanner la page et ses `<iframe>` enfants en arrière-plan à l'aide de requêtes HTTP isolées (avec referers adéquats pour éviter le blocage).
 *   **Détection des qualités HLS** : Si le flux extrait est un master HLS (`.m3u8`), le service télécharge temporairement le fichier, analyse les balises `#EXT-X-STREAM-INF` et présente à l'utilisateur les résolutions disponibles (ex : `360p`, `720p`, `1080p`).
 *   **Choix dynamique** : Boîte de dialogue épurée permettant de charger la qualité de votre choix directement dans le champ URL de l'application, en affichant la qualité et le nom de domaine source pour optimiser l'espace.
@@ -128,4 +129,4 @@ FFmpeg Studio propose plusieurs profils préconfigurés adaptés à vos besoins 
 *   **Qualité Archive (H.265/HEVC - AAC)** : Compression maximale avec préservation de la qualité visuelle.
 *   **Extraire l'audio (MP3)** : Extraction rapide de la bande sonore uniquement.
 *   **Remux sans réencodage (MP4 - Copy)** : Changement de conteneur ultra-rapide sans perte de qualité.
-*   **Télécharger un flux réseau (Stream Copy)** : Extraction et assemblage direct de flux HLS distants au format MP4.
+*   **Télécharger un flux réseau (Stream Copy)** : Extraction et assemblage direct de flux HLS distants au format MP4, **ou téléchargement YouTube / Shorts** via yt-dlp.

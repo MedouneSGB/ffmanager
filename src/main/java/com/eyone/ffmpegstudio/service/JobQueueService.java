@@ -1,6 +1,7 @@
 package com.eyone.ffmpegstudio.service;
 
 import com.eyone.ffmpegstudio.model.Job;
+import com.eyone.ffmpegstudio.model.YoutubeUrls;
 import javafx.application.Platform;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
@@ -33,9 +34,15 @@ public class JobQueueService {
     });
     private final Map<Job, Future<?>> futures = new ConcurrentHashMap<>();
     private final FFmpegRunner runner;
+    private final YtDlpRunner ytDlpRunner;
 
     public JobQueueService(FFmpegRunner runner) {
+        this(runner, null);
+    }
+
+    public JobQueueService(FFmpegRunner runner, YtDlpRunner ytDlpRunner) {
         this.runner = runner;
+        this.ytDlpRunner = ytDlpRunner;
     }
 
     public ObservableList<Job> getJobs() { return jobs; }
@@ -54,20 +61,40 @@ public class JobQueueService {
         job.markStarted();
         Platform.runLater(() -> job.setStatus(Job.Status.EN_COURS));
         try {
-            int code = runner.run(job, (frac, msg) -> Platform.runLater(() -> {
-                job.progressProperty().set(frac);
-                job.messageProperty().set(msg);
-                job.updateElapsed();
-            }));
+            boolean youtube = YoutubeUrls.isYoutubeUrl(job.getSource());
+            int code;
+            if (youtube) {
+                if (ytDlpRunner == null) {
+                    throw new IllegalStateException("yt-dlp n'est pas initialisé.");
+                }
+                code = ytDlpRunner.run(job, (frac, msg) -> Platform.runLater(() -> {
+                    job.progressProperty().set(frac);
+                    job.messageProperty().set(msg);
+                    job.updateElapsed();
+                }));
+            } else {
+                code = runner.run(job, (frac, msg) -> Platform.runLater(() -> {
+                    job.progressProperty().set(frac);
+                    job.messageProperty().set(msg);
+                    job.updateElapsed();
+                }));
+            }
+            final int exitCode = code;
+            final boolean usedYtDlp = youtube;
             Platform.runLater(() -> {
                 if (job.getStatus() == Job.Status.ANNULE) {
                     cleanupOutputFile(job);
                     return;
                 }
                 job.markFinished();
-                job.setStatus(code == 0 ? Job.Status.TERMINE : Job.Status.ECHEC);
-                if (code != 0) {
-                    job.messageProperty().set("FFmpeg a echoue (code " + code + ")");
+                job.setStatus(exitCode == 0 ? Job.Status.TERMINE : Job.Status.ECHEC);
+                if (exitCode != 0) {
+                    String existing = job.messageProperty().get();
+                    boolean hasDetail = existing != null && (existing.startsWith("ERROR") || existing.contains("yt-dlp"));
+                    if (!hasDetail) {
+                        String tool = usedYtDlp ? "yt-dlp" : "FFmpeg";
+                        job.messageProperty().set(tool + " a échoué (code " + exitCode + ")");
+                    }
                     cleanupOutputFile(job);
                 }
             });
@@ -93,9 +120,24 @@ public class JobQueueService {
     private void cleanupOutputFile(Job job) {
         try {
             java.io.File out = job.getOutput();
-            if (out != null && out.exists()) {
-                if (out.delete()) {
-                    System.out.println("Fichier de sortie partiel supprime : " + out.getAbsolutePath());
+            if (out == null) {
+                return;
+            }
+            if (out.exists() && out.delete()) {
+                System.out.println("Fichier de sortie partiel supprime : " + out.getAbsolutePath());
+            }
+            java.io.File parent = out.getParentFile();
+            if (parent == null || !parent.isDirectory()) {
+                return;
+            }
+            String prefix = out.getName();
+            java.io.File[] leftovers = parent.listFiles((dir, name) ->
+                    name.startsWith(prefix) && (name.endsWith(".part") || name.endsWith(".ytdl")));
+            if (leftovers != null) {
+                for (java.io.File leftover : leftovers) {
+                    if (leftover.delete()) {
+                        System.out.println("Fichier temporaire yt-dlp supprimé : " + leftover.getAbsolutePath());
+                    }
                 }
             }
         } catch (Exception e) {

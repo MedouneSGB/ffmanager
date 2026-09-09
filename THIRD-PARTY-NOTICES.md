@@ -62,6 +62,15 @@ satisfait les obligations d'attribution et d'information de ces licences.
 - **Licence** : **MIT**.
 - **Usage** : analyse HTML pour la détection de flux (MediaHunter).
 
+### yt-dlp
+- **Éditeur** : yt-dlp contributors — https://github.com/yt-dlp/yt-dlp
+- **Licence** : **Unlicense** (domaine public).
+- **Usage** : exécutable appelé en sous-processus pour extraire et télécharger
+  les vidéos YouTube (watch, Shorts, youtu.be). Les builds CI peuvent
+  l'embarquer dans le dossier `app/` ; sinon l'application le télécharge
+  depuis les releases GitHub au premier usage.
+- **Code source** : https://github.com/yt-dlp/yt-dlp
+
 ---
 
 ## Obtenir le code source

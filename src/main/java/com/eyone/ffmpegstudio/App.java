@@ -4,6 +4,8 @@ import com.eyone.ffmpegstudio.model.Job;
 import com.eyone.ffmpegstudio.model.Preset;
 import com.eyone.ffmpegstudio.service.FFmpegRunner;
 import com.eyone.ffmpegstudio.service.JobQueueService;
+import com.eyone.ffmpegstudio.model.YoutubeUrls;
+import com.eyone.ffmpegstudio.service.YtDlpRunner;
 import javafx.animation.Animation;
 import javafx.animation.FadeTransition;
 import javafx.animation.PauseTransition;
@@ -61,9 +63,11 @@ public class App extends Application {
     private java.awt.TrayIcon trayIcon;
     private String ffmpegPath;
     private String ffprobePath;
+    private String ytDlpPath;
 
     private JobQueueService queue;
     private FFmpegRunner runner;
+    private YtDlpRunner ytDlpRunner;
     private File selectedFile;
     private File customOutputFile;
     private String suggestedTitleFromExtension = null;
@@ -118,11 +122,13 @@ public class App extends Application {
             return;
         }
         this.primaryStage = stage;
-        // Chargement des chemins FFmpeg (binaires embarqués détectés automatiquement).
+        // Chargement des chemins FFmpeg / yt-dlp (binaires embarqués détectés automatiquement).
         initFFmpegPaths();
+        initYtDlpPath();
 
         runner = new FFmpegRunner(ffmpegPath, ffprobePath);
-        queue = new JobQueueService(runner);
+        ytDlpRunner = new YtDlpRunner(ytDlpPath, ffmpegPath);
+        queue = new JobQueueService(runner, ytDlpRunner);
         
         // Démarrer le serveur HTTP local pour l'extension Chrome
         startLocalServer();
@@ -211,9 +217,13 @@ public class App extends Application {
         fileRow.setManaged(false);
 
         // Zone URL de Flux
-        urlField.setPromptText("Saisir l'URL du flux (m3u8) ou d'une page Web à analyser...");
+        urlField.setPromptText("URL YouTube, flux m3u8, ou page Web à analyser...");
         urlField.textProperty().addListener((o, a, b) -> {
             suggestedTitleFromExtension = null;
+            if (YoutubeUrls.isYoutubeUrl(b) && presetBox.getValue() != Preset.EXTRACT_AUDIO_MP3) {
+                presetBox.getSelectionModel().select(Preset.DOWNLOAD_STREAM);
+            }
+            updateControlsState();
             updateCustomOutputLabel(presetBox.getValue());
             updatePreview();
         });
@@ -517,6 +527,76 @@ public class App extends Application {
     }
 
     /**
+     * Résout yt-dlp : préférences → binaire embarqué → PATH → copie locale
+     * ({@code %LOCALAPPDATA%/FFmpegStudio}). S'il est absent, le premier
+     * téléchargement YouTube le récupère depuis GitHub.
+     */
+    private void initYtDlpPath() {
+        String saved = prefs.get("ytDlpPath", null);
+        if (saved != null && checkYtDlp(saved)) {
+            ytDlpPath = saved;
+            return;
+        }
+
+        String bundled = findBundledYtDlp();
+        if (bundled != null && checkYtDlp(bundled)) {
+            ytDlpPath = bundled;
+            return;
+        }
+
+        boolean isWindows = System.getProperty("os.name").toLowerCase().contains("win");
+        String onPath = isWindows ? "yt-dlp.exe" : "yt-dlp";
+        if (checkYtDlp(onPath)) {
+            ytDlpPath = onPath;
+            return;
+        }
+        if (isWindows && checkYtDlp("yt-dlp")) {
+            ytDlpPath = "yt-dlp";
+            return;
+        }
+
+        File cached = YtDlpRunner.defaultInstallFile();
+        if (cached.isFile() && checkYtDlp(cached.getAbsolutePath())) {
+            ytDlpPath = cached.getAbsolutePath();
+            return;
+        }
+
+        ytDlpPath = onPath;
+        System.err.println("[yt-dlp] Aucun binaire trouvé — il sera téléchargé au premier usage YouTube.");
+    }
+
+    private String findBundledYtDlp() {
+        try {
+            File codeSource = new File(
+                    App.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            File baseDir = codeSource.isDirectory() ? codeSource : codeSource.getParentFile();
+            if (baseDir == null) return null;
+
+            boolean isWindows = System.getProperty("os.name").toLowerCase().contains("win");
+            String name = isWindows ? "yt-dlp.exe" : "yt-dlp";
+
+            File[] candidateDirs = {
+                    baseDir,
+                    new File(baseDir, "ffmpeg"),
+                    new File(baseDir, "bin")
+            };
+            for (File dir : candidateDirs) {
+                File bin = new File(dir, name);
+                if (bin.isFile()) {
+                    if (!isWindows) {
+                        bin.setExecutable(true, false);
+                        clearMacQuarantine(bin);
+                    }
+                    return bin.getAbsolutePath();
+                }
+            }
+        } catch (Exception e) {
+            System.err.println("[yt-dlp] Détection du binaire embarqué impossible : " + e.getMessage());
+        }
+        return null;
+    }
+
+    /**
      * Recherche les binaires FFmpeg/ffprobe embarqués à côté de l'application.
      *
      * Avec jpackage, le JAR est déployé dans le dossier {@code app/} de l'image
@@ -680,6 +760,26 @@ public class App extends Application {
         return checkExecutable(ffmpeg) && checkExecutable(ffprobe);
     }
 
+    private boolean checkYtDlp(String path) {
+        String cleanPath = sanitizePath(path);
+        if (cleanPath.isEmpty()) {
+            return false;
+        }
+        try {
+            ProcessBuilder pb = new ProcessBuilder(cleanPath, "--version");
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            p.getOutputStream().close();
+            try (java.io.InputStream is = p.getInputStream()) {
+                byte[] buf = new byte[1024];
+                while (is.read(buf) != -1) { /* drain */ }
+            }
+            return p.waitFor() == 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private boolean checkExecutable(String path) {
         String cleanPath = sanitizePath(path);
         if (cleanPath.isEmpty()) {
@@ -716,11 +816,13 @@ public class App extends Application {
         boolean isCopy = "copy (Pas de réencodage)".equals(codec) || 
                          (preset == Preset.REMUX_MP4 && "Auto".equals(codec)) ||
                          (preset == Preset.DOWNLOAD_STREAM && "Auto".equals(codec));
+        boolean youtube = YoutubeUrls.isYoutubeUrl(getSourceInput());
         
-        videoCodecBox.setDisable(isAudioOnly);
-        resolutionBox.setDisable(isAudioOnly || isCopy);
-        crfSlider.setDisable(isAudioOnly || isCopy);
-        crfValueLabel.setDisable(isAudioOnly || isCopy);
+        videoCodecBox.setDisable(isAudioOnly || youtube);
+        // YouTube : la résolution limite yt-dlp (meilleur flux ≤ hauteur choisie).
+        resolutionBox.setDisable(isAudioOnly || (isCopy && !youtube));
+        crfSlider.setDisable(isAudioOnly || isCopy || youtube);
+        crfValueLabel.setDisable(isAudioOnly || isCopy || youtube);
     }
 
     private void pickFile(Stage stage) {
@@ -829,6 +931,8 @@ public class App extends Application {
             String baseName = "video";
             if (suggestedTitleFromExtension != null && !suggestedTitleFromExtension.isEmpty()) {
                 baseName = suggestedTitleFromExtension;
+            } else if (YoutubeUrls.isYoutubeUrl(urlField.getText())) {
+                baseName = YoutubeUrls.suggestBasename(urlField.getText().trim());
             }
             return new File(downloads, baseName + ext);
         }
@@ -882,13 +986,89 @@ public class App extends Application {
             alert.showAndWait();
             return;
         }
+        if (YoutubeUrls.isYoutubeUrl(source)) {
+            playYoutube(source, parentStage);
+            return;
+        }
         playMedia(source, parentStage);
     }
 
+    /**
+     * YouTube n'expose pas d'URL média stable : yt-dlp résout le flux, puis VLC le lit.
+     */
+    private void playYoutube(String pageUrl, Stage parentStage) {
+        if (activePlayerStage != null && currentPlayingSource != null
+                && isSameBaseUrl(currentPlayingSource, pageUrl)) {
+            Platform.runLater(() -> {
+                if (activePlayerStage != null) {
+                    activePlayerStage.show();
+                    activePlayerStage.toFront();
+                    activePlayerStage.setIconified(false);
+                }
+            });
+            return;
+        }
+
+        Alert wait = new Alert(Alert.AlertType.INFORMATION);
+        wait.setTitle("YouTube");
+        wait.setHeaderText("Préparation de la lecture…");
+        wait.setContentText("Extraction du flux via yt-dlp.");
+        styleDialog(wait, parentStage);
+        wait.getButtonTypes().setAll(ButtonType.CANCEL);
+        wait.show();
+
+        javafx.concurrent.Task<List<String>> task = new javafx.concurrent.Task<>() {
+            @Override
+            protected List<String> call() throws Exception {
+                return ytDlpRunner.getPlaybackUrls(pageUrl);
+            }
+        };
+        task.setOnSucceeded(evt -> {
+            wait.close();
+            List<String> urls = task.getValue();
+            if (urls == null || urls.isEmpty()) {
+                Alert alert = new Alert(Alert.AlertType.ERROR,
+                        "Aucun flux YouTube n'a pu être résolu. Essayez plutôt de télécharger la vidéo.");
+                styleDialog(alert, parentStage);
+                alert.showAndWait();
+                return;
+            }
+            String video = urls.get(0);
+            String audio = urls.size() > 1 ? urls.get(1) : null;
+            String[] opts = audio != null
+                    ? new String[]{
+                        ":http-referrer=https://www.youtube.com/",
+                        ":input-slave=" + audio
+                    }
+                    : new String[]{ ":http-referrer=https://www.youtube.com/" };
+            playMedia(pageUrl, video, parentStage, opts);
+        });
+        task.setOnFailed(evt -> {
+            wait.close();
+            Throwable ex = task.getException();
+            Alert alert = new Alert(Alert.AlertType.ERROR);
+            alert.setTitle("YouTube");
+            alert.setHeaderText("Impossible de préparer la lecture YouTube.");
+            alert.setContentText(ex != null ? ex.getMessage() : "Erreur inconnue");
+            styleDialog(alert, parentStage);
+            alert.showAndWait();
+        });
+        wait.setOnCloseRequest(e -> {
+            if (task.isRunning()) {
+                task.cancel();
+            }
+        });
+        new Thread(task, "youtube-play").start();
+    }
+
     private void playMedia(String source, Stage parentStage) {
+        playMedia(source, source, parentStage, null);
+    }
+
+    private void playMedia(String identity, String playSource, Stage parentStage, String[] vlcOptions) {
         // 1. Détecter si la même source est déjà en cours de lecture (tous moteurs confondus)
         if (activePlayerStage != null && currentPlayingSource != null
-                && isSameBaseUrl(currentPlayingSource, source)) {
+                && isSameBaseUrl(currentPlayingSource, identity)) {
             Platform.runLater(() -> {
                 if (activePlayerStage != null) {
                     activePlayerStage.show();
@@ -902,12 +1082,12 @@ public class App extends Application {
 
         disposeMediaPlayer();
         playerActive = true;
-        currentPlayingSource = source;
+        currentPlayingSource = identity;
 
         // Moteur VLC : lit la source brute directement (fichier local ou URL réseau),
         // libVLC décodant nativement HLS, fMP4, MKV, HEVC, etc.
         if (isVlcAvailable()) {
-            openVlcPlayerStage(source, parentStage);
+            openVlcPlayerStage(playSource, parentStage, vlcOptions);
             return;
         }
 
@@ -967,6 +1147,10 @@ public class App extends Application {
      * car libVLC décode nativement HLS, fMP4, MKV, HEVC, etc.
      */
     private void openVlcPlayerStage(String source, Stage parentStage) {
+        openVlcPlayerStage(source, parentStage, null);
+    }
+
+    private void openVlcPlayerStage(String source, Stage parentStage, String[] extraOptions) {
         try {
             if (vlcFactory == null) {
                 vlcFactory = new MediaPlayerFactory();
@@ -1284,8 +1468,16 @@ public class App extends Application {
             boolean isNetwork = source.startsWith("http://") || source.startsWith("https://");
             String mrl = isNetwork ? source : new File(source).getAbsolutePath();
             if (isNetwork) {
-                vp.media().play(mrl,
-                        ":http-user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
+                java.util.ArrayList<String> opts = new java.util.ArrayList<>();
+                opts.add(":http-user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
+                if (extraOptions != null) {
+                    for (String opt : extraOptions) {
+                        if (opt != null && !opt.isBlank()) {
+                            opts.add(opt);
+                        }
+                    }
+                }
+                vp.media().play(mrl, opts.toArray(new String[0]));
             } else {
                 vp.media().play(mrl);
             }
@@ -1306,6 +1498,116 @@ public class App extends Application {
     }
 
     /**
+     * YouTube : récupère le titre via yt-dlp et propose une qualité avant lecture / téléchargement.
+     */
+    private void handleYoutubeDetection(String pageUrl, Stage parentStage) {
+        detectBtn.setDisable(true);
+        detectBtn.setText("YouTube…");
+
+        javafx.concurrent.Task<String> task = new javafx.concurrent.Task<>() {
+            @Override
+            protected String call() throws Exception {
+                ytDlpRunner.ensureAvailable(null);
+                return ytDlpRunner.fetchTitle(pageUrl);
+            }
+        };
+
+        task.setOnSucceeded(evt -> {
+            detectBtn.setDisable(false);
+            detectBtn.setText("🔍 Détecter");
+            String title = task.getValue();
+            if (title != null && !title.isBlank()) {
+                suggestedTitleFromExtension = YoutubeUrls.sanitizeFilename(title);
+                customOutputFile = null;
+                updateCustomOutputLabel(presetBox.getValue());
+            }
+
+            Alert alert = new Alert(Alert.AlertType.INFORMATION);
+            alert.setTitle("YouTube");
+            alert.setHeaderText("Vidéo YouTube détectée");
+            styleDialog(alert, parentStage);
+            alert.getDialogPane().setPrefWidth(560);
+
+            VBox content = new VBox(12);
+            content.setPadding(new Insets(10, 0, 10, 0));
+
+            Label titleLabel = new Label(title != null ? title : pageUrl);
+            titleLabel.setWrapText(true);
+            titleLabel.setStyle("-fx-font-weight: bold; -fx-font-size: 14px;");
+
+            Label hint = new Label("Le téléchargement utilise yt-dlp (fusion vidéo + audio en MP4).");
+            hint.setWrapText(true);
+            hint.setStyle("-fx-text-fill: text-muted;");
+
+            ComboBox<String> qualityBox = new ComboBox<>();
+            qualityBox.getItems().addAll(
+                    "Meilleure qualité (Auto)",
+                    "1080p (Full HD)",
+                    "720p (HD)",
+                    "480p (SD)",
+                    "360p (Mobile)"
+            );
+            String currentRes = resolutionBox.getValue();
+            if (currentRes != null && qualityBox.getItems().contains(currentRes)) {
+                qualityBox.setValue(currentRes);
+            } else {
+                qualityBox.getSelectionModel().selectFirst();
+            }
+            qualityBox.setMaxWidth(Double.MAX_VALUE);
+
+            Label qLabel = new Label("Qualité :");
+            qLabel.setStyle("-fx-font-weight: bold;");
+            content.getChildren().addAll(titleLabel, hint, qLabel, qualityBox);
+            alert.getDialogPane().setContent(content);
+
+            ButtonType downloadBtnType = new ButtonType("Télécharger", ButtonBar.ButtonData.APPLY);
+            ButtonType playBtnType = new ButtonType("Lancer", ButtonBar.ButtonData.OK_DONE);
+            alert.getDialogPane().getButtonTypes().setAll(downloadBtnType, playBtnType, ButtonType.CLOSE);
+
+            alert.showAndWait().ifPresent(response -> {
+                applyYoutubeQualityChoice(qualityBox.getValue());
+                updateCustomOutputLabel(presetBox.getValue());
+                updatePreview();
+                if (response == playBtnType) {
+                    Platform.runLater(() -> playActiveStream(parentStage));
+                } else if (response == downloadBtnType) {
+                    if (presetBox.getValue() != Preset.EXTRACT_AUDIO_MP3) {
+                        presetBox.getSelectionModel().select(Preset.DOWNLOAD_STREAM);
+                    }
+                    addJob();
+                }
+            });
+        });
+
+        task.setOnFailed(evt -> {
+            detectBtn.setDisable(false);
+            detectBtn.setText("🔍 Détecter");
+            Throwable ex = task.getException();
+            Alert alert = new Alert(Alert.AlertType.ERROR);
+            alert.setTitle("YouTube");
+            alert.setHeaderText("Impossible d'analyser cette vidéo YouTube.");
+            alert.setContentText(ex != null ? ex.getMessage() : "Erreur inconnue");
+            styleDialog(alert, parentStage);
+            alert.showAndWait();
+        });
+
+        new Thread(task, "youtube-detect").start();
+    }
+
+    private void applyYoutubeQualityChoice(String choice) {
+        if (choice == null || choice.startsWith("Meilleure")) {
+            resolutionBox.getSelectionModel().select("Auto");
+            return;
+        }
+        for (String item : resolutionBox.getItems()) {
+            if (item != null && item.equals(choice)) {
+                resolutionBox.setValue(item);
+                return;
+            }
+        }
+    }
+
+    /**
      * Gère la détection de flux de manière asynchrone à partir d'une page Web.
      */
     private void handleStreamDetection(Stage parentStage) {
@@ -1314,6 +1616,11 @@ public class App extends Application {
             Alert alert = new Alert(Alert.AlertType.WARNING, "Veuillez saisir l'URL d'une page web à analyser.");
             styleDialog(alert, parentStage);
             alert.showAndWait();
+            return;
+        }
+
+        if (YoutubeUrls.isYoutubeUrl(inputUrl)) {
+            handleYoutubeDetection(inputUrl, parentStage);
             return;
         }
 
@@ -1490,6 +1797,12 @@ public class App extends Application {
         File output = getOutputFile(preset);
         if (output == null) {
             commandPreview.setText("(spécifie l'emplacement de sortie)");
+            return;
+        }
+        if (YoutubeUrls.isYoutubeUrl(source)) {
+            List<String> cmd = ytDlpRunner.buildArgs(
+                    source, output, preset, getSelectedResolution(), extraArgsField.getText());
+            commandPreview.setText("# YouTube → yt-dlp (FFmpeg fusionne vidéo + audio)\n" + toShellCommand(cmd));
             return;
         }
         List<String> cmd = preset.buildArgs(
@@ -1934,6 +2247,8 @@ public class App extends Application {
                                     
                                     if (outputPath != null && outputPath.toLowerCase().endsWith(".mp3")) {
                                         presetBox.setValue(Preset.EXTRACT_AUDIO_MP3);
+                                    } else if (YoutubeUrls.isYoutubeUrl(url)) {
+                                        presetBox.setValue(Preset.DOWNLOAD_STREAM);
                                     } else {
                                         presetBox.setValue(Preset.REMUX_MP4);
                                     }

@@ -61,6 +61,26 @@ jobs:
         chmod +x target/input-jar/ffmpeg* target/input-jar/ffprobe* 2>/dev/null || true
         ls -la target/input-jar/
 
+    # yt-dlp : extracteur YouTube (Shorts, watch, youtu.be). Copié à côté du JAR
+    # dans app/, où findBundledYtDlp() le détecte. En dev, l'app le télécharge
+    # depuis GitHub au premier usage si le binaire est absent.
+    - name: Download & Bundle yt-dlp
+      shell: bash
+      run: |
+        if [[ "${{ runner.os }}" == "Windows" ]]; then
+          curl -L --fail -o target/input-jar/yt-dlp.exe \
+            "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
+        elif [[ "${{ runner.os }}" == "macOS" ]]; then
+          curl -L --fail -o target/input-jar/yt-dlp \
+            "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos"
+          chmod +x target/input-jar/yt-dlp
+        else
+          curl -L --fail -o target/input-jar/yt-dlp \
+            "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp"
+          chmod +x target/input-jar/yt-dlp
+        fi
+        ls -la target/input-jar/yt-dlp*
+
     # Telecharge le runtime VLC (libVLC) et le place dans target/input-jar/vlc/.
     # jpackage le copie sous app/vlc/, ou findBundledVlc() (App.java) le detecte
     # -> moteur de lecture VLC autonome, sans installation VLC requise.
